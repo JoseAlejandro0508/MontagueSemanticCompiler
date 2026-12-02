@@ -129,7 +129,6 @@ El servidor queda atendiendo mientras la consola de Prolog siga abierta. Para de
 ?- halt.
 ```
 
-> **Nota:** el puerto se pasa como argumento (`start_api(8080)`). Si cambiás el puerto, actualizá también el proxy en `front/vite.config.js`.
 
 ### 2. Frontend (chat en React)
 
@@ -141,15 +140,9 @@ npm install
 npm run dev
 ```
 
-Vite levanta la app en **http://localhost:5173** y reenvía `/api/*` a `http://localhost:8080` (ver `vite.config.js`). Abrí esa URL en el navegador.
+Vite levanta la app en **http://localhost:5173** y reenvía `/api/*` a `http://localhost:8080` (ver `vite.config.js`). Abre esa URL en el navegador.
 
-### Orden recomendado
 
-1. Levantá primero la API (8080).
-2. Después el frontend (5173).
-3. Si el chat dice que no puede conectar, revisá que la API esté arriba y en el puerto correcto.
-
----
 
 ## API HTTP
 
@@ -431,7 +424,7 @@ No se deduce ninguna entidad con la KB actual.
 
 ### Agregar palabras al léxico
 
-Editá `api/Engine/lexicon_es.pl` y agregá hechos en la categoría correcta:
+Edita `api/Engine/lexicon_es.pl` y agregá hechos en la categoría correcta:
 
 ```prolog
 % Nombre propio
