@@ -30,6 +30,7 @@ proper_noun(aristoteles, lam(P, P @ aristoteles)).
 
 % Sustantivos comunes (<e,t>)
 common_noun(investigador,   lam(X, investigador(X))).
+common_noun(cientifico,   lam(X, cientifico(X))).
 common_noun(investigadora,  lam(X, investigador(X))).
 common_noun(investigadores, lam(X, investigador(X))).
 common_noun(teorema,        lam(X, teorema(X))).
