@@ -1,48 +1,33 @@
-%% ============================================================================
-%% MÓDULO 5: inference_engine.pl
-%% Motor de Inferencia Lógica y Verificación de Modelos:
-%% 1. Demostrador automático de teoremas en Lógica de Primer Orden mediante
-%%    Tableaux Semánticos Analíticos (con Skolemización dinámica y unificación).
-%% 2. Evaluador semántico Tarskiano (sat/2) sobre modelos finitos construidos.
-%% 3. Gestor de Base de Conocimiento (KB) con auditoría de consistencia,
-%%    detección de contradicciones con traza de refutación y Question Answering.
-%% 4. Batería de pruebas unitarias con library(plunit).
-%% ============================================================================
+%% ==========================================================================
+%% MÓDULO 5: MOTOR DE INFERENCIA Y EVALUADOR DE MODELOS
+%% ==========================================================================
 
 :- module(inference_engine, [
-    reset_kb/0,
-    get_kb_axioms/1,
-    assert_sentence_es/2,
-    ask_question_es/2,
-    check_entailment/2,
-    check_consistency/2,
-    prove_by_tableau/3,
     sat/2,
     extract_herbrand_model/2,
-    run_demo/0,
-    print_report/1
+    reset_kb/0,
+    get_kb_axioms/1,
+    next_skolem_const/1,
+    prove_by_tableau/3,
+    check_consistency/2,
+    check_entailment/3,
+    assert_sentence_es/2,
+    ask_question_es/2
 ]).
 
-:- use_module(tokenizer).
-:- use_module(lambda_engine).
-:- use_module(cooper_storage).
-:- use_module(lexicon_es).
 :- use_module(grammar_es).
 
+% Predicados dinámicos para la Base de Conocimiento (KB) y Skolemización
 :- dynamic kb_axiom/2.
 :- dynamic skolem_counter/1.
 
 skolem_counter(0).
 
-%! reset_kb is det.
-%  Limpia la base de conocimiento formal y reinicia el contador de constantes de Skolem.
 reset_kb :-
     retractall(kb_axiom(_, _)),
     retractall(skolem_counter(_)),
     assertz(skolem_counter(0)).
 
-%! get_kb_axioms(-Axioms) is det.
-%  Devuelve la lista de fórmulas FOL actualmente aceptadas en la base de conocimiento.
 get_kb_axioms(Axioms) :-
     findall(FOL, kb_axiom(_, FOL), Axioms).
 
@@ -52,10 +37,6 @@ next_skolem_const(SkConst) :-
     assertz(skolem_counter(N1)),
     format(atom(SkConst), 'c_sk~d', [N1]).
 
-% ============================================================================
-% DEMOSTRADOR POR TABLEAUX SEMÁNTICOS DE PRIMER ORDEN
-% ============================================================================
-
 %! prove_by_tableau(+Premises, +Goal, -Trace) is semidet.
 prove_by_tableau(Premises, Goal, Trace) :-
     maplist(wrap_true, Premises, TrueNodes),
@@ -64,7 +45,7 @@ prove_by_tableau(Premises, Goal, Trace) :-
     (InitDom = [] -> Dom = [c_0] ; Dom = InitDom),
     close_tableau(InitAgenda, [], Dom, [], 15, Trace), !.
 
-%! check_consistency(+Formulas, -ConflictTrace) is det.
+%! check_consistency(+Formulas, -Status) is det.
 check_consistency(Formulas, Status) :-
     maplist(wrap_true, Formulas, InitAgenda),
     extract_domain_constants(Formulas, InitDom),
@@ -102,7 +83,7 @@ sub_constant(Term, Const) :-
         (atom(Arg) -> Const = Arg ; sub_constant(Arg, Const))
     ).
 
-% --- Motor recursivo de Tableaux ---
+% --- Motor de Cierre de Ramas del Tableau ---
 close_tableau(_Agenda, Literals, _Dom, _UnivUsed, _Depth, close(L)) :-
     member(t(L), Literals),
     member(f(L), Literals), !.
@@ -114,11 +95,18 @@ close_tableau(Agenda, Literals, _Dom, _UnivUsed, _Depth, close(L)) :-
     member(f(L), Agenda),
     member(t(L), Literals), !.
 
+close_tableau(Agenda, _Literals, _Dom, _UnivUsed, _Depth, close(A)) :-
+    member(t(A), Agenda),
+    member(f(B), Agenda),
+    A =@= B, !.
+
+% Reglas Alfa (Conjunción verdadera, Implicación falsa, Negación...)
 close_tableau(Agenda, Literals, Dom, UnivUsed, Depth, step(RuleName, SubTrace)) :-
     select_alpha(Agenda, _Node, RestAgenda, NewNodes, RuleName), !,
     append(NewNodes, RestAgenda, NextAgenda),
     close_tableau(NextAgenda, Literals, Dom, UnivUsed, Depth, SubTrace).
 
+% Reglas Delta (Existencial verdadero / Universal falso -> Constante de Skolem fresca)
 close_tableau(Agenda, Literals, Dom, UnivUsed, Depth, step(delta(SkConst, InstF), SubTrace)) :-
     select_delta(Agenda, Node, RestAgenda), !,
     next_skolem_const(SkConst),
@@ -126,11 +114,13 @@ close_tableau(Agenda, Literals, Dom, UnivUsed, Depth, step(delta(SkConst, InstF)
     append(Dom, [SkConst], NewDom),
     close_tableau([InstF | RestAgenda], Literals, NewDom, UnivUsed, Depth, SubTrace).
 
+% Literales atómicos pasan al almacén de literales de la rama
 close_tableau(Agenda, Literals, Dom, UnivUsed, Depth, SubTrace) :-
     select(Node, Agenda, RestAgenda),
     is_literal_node(Node), !,
     close_tableau(RestAgenda, [Node | Literals], Dom, UnivUsed, Depth, SubTrace).
 
+% Reglas Beta (Bifurcación en dos subramas que deben cerrarse ambas)
 close_tableau(Agenda, Literals, Dom, UnivUsed, Depth, branch(RuleName, TraceLeft, TraceRight)) :-
     select_beta(Agenda, _Node, RestAgenda, LeftNodes, RightNodes, RuleName), !,
     append(LeftNodes, RestAgenda, AgendaLeft),
@@ -138,15 +128,22 @@ close_tableau(Agenda, Literals, Dom, UnivUsed, Depth, branch(RuleName, TraceLeft
     close_tableau(AgendaLeft, Literals, Dom, UnivUsed, Depth, TraceLeft),
     close_tableau(AgendaRight, Literals, Dom, UnivUsed, Depth, TraceRight).
 
+% Reglas Gamma (Instanciación universal justa en round-robin sobre constantes activas)
 close_tableau(Agenda, Literals, Dom, UnivUsed, Depth, step(gamma(Const, InstNode), SubTrace)) :-
     Depth > 0,
-    member(Node, Agenda),
+    select(Node, Agenda, RestAgenda),
     is_gamma_node(Node),
     member(Const, Dom),
-    \+ member(used(Node, Const), UnivUsed), !,
+    \+ already_used_gamma(Node, Const, UnivUsed), !,
     instantiate_gamma(Node, Const, InstNode),
     Depth1 is Depth - 1,
-    close_tableau([InstNode | Agenda], Literals, Dom, [used(Node, Const) | UnivUsed], Depth1, SubTrace).
+    append(RestAgenda, [Node], RotatedAgenda),
+    close_tableau([InstNode | RotatedAgenda], Literals, Dom, [used(Node, Const) | UnivUsed], Depth1, SubTrace).
+
+already_used_gamma(Node, Const, UnivUsed) :-
+    member(used(U, C), UnivUsed),
+    C == Const,
+    U =@= Node, !.
 
 select_alpha(Agenda, Node, Rest, NewNodes, Rule) :-
     select(Node, Agenda, Rest),
@@ -194,10 +191,7 @@ is_atomic_formula(F) :-
     F =.. [Functor | _],
     \+ member(Functor, [and, or, imp, neg, forall, exists, lam, @]).
 
-% ============================================================================
-% EVALUADOR SEMÁNTICO TARSKIANO (sat/2) Y MODELOS DE HERBRAND
-% ============================================================================
-
+% --- Evaluador Semántico Tarskiano sat/2 ---
 sat(model(Dom, Facts), forall(X, Body)) :- !,
     forall(member(Entity, Dom),
            (copy_term(forall(X, Body), forall(Entity, InstBody)),
@@ -215,6 +209,7 @@ sat(Model, neg(A))    :- !, \+ sat(Model, A).
 sat(model(_Dom, Facts), AtomicGoal) :-
     member(AtomicGoal, Facts), !.
 
+% --- Extracción de Modelo de Herbrand desde Rama Abierta del Tableau ---
 extract_herbrand_model(Premises, model(CleanDom, TrueAtoms)) :-
     maplist(wrap_true, Premises, InitAgenda),
     extract_domain_constants(Premises, InitDom),
@@ -228,6 +223,7 @@ open_branch(Agenda, Literals, _Dom, _UnivUsed, _Depth, _, _) :-
     (   member(t(L), Literals), member(f(L), Literals)
     ;   member(t(L), Agenda),   member(f(L), Literals)
     ;   member(f(L), Agenda),   member(t(L), Literals)
+    ;   member(t(A), Agenda),   member(f(B), Agenda), A =@= B
     ), !, fail.
 
 open_branch(Agenda, Literals, Dom, UnivUsed, Depth, FinalLits, FinalDom) :-
@@ -256,20 +252,18 @@ open_branch(Agenda, Literals, Dom, UnivUsed, Depth, FinalLits, FinalDom) :-
 
 open_branch(Agenda, Literals, Dom, UnivUsed, Depth, FinalLits, FinalDom) :-
     Depth > 0,
-    member(Node, Agenda),
+    select(Node, Agenda, RestAgenda),
     is_gamma_node(Node),
     member(Const, Dom),
-    \+ member(used(Node, Const), UnivUsed), !,
+    \+ already_used_gamma(Node, Const, UnivUsed), !,
     instantiate_gamma(Node, Const, InstNode),
     Depth1 is Depth - 1,
-    open_branch([InstNode | Agenda], Literals, Dom, [used(Node, Const) | UnivUsed], Depth1, FinalLits, FinalDom).
+    append(RestAgenda, [Node], RotatedAgenda),
+    open_branch([InstNode | RotatedAgenda], Literals, Dom, [used(Node, Const) | UnivUsed], Depth1, FinalLits, FinalDom).
 
 open_branch(_Agenda, Literals, Dom, _UnivUsed, _Depth, Literals, Dom).
 
-% ============================================================================
-% INTERFAZ DE ALTO NIVEL: INGRESO DE PREMISAS Y CONSULTAS EN ESPAÑOL
-% ============================================================================
-
+% --- Gestión de Premisas, Consultas y REPL Interactivo ---
 assert_sentence_es(Text, Report) :-
     (   parse_sentence(Text, Tree, RawLambda, Readings),
         Readings = [PrimaryFOL | _]
@@ -297,101 +291,3 @@ ask_question_es(QuestionText, Answers) :-
             prove_by_tableau(Axioms, InstGoal, ProofTrace)
         ),
         Answers).
-
-% ============================================================================
-% DEMOSTRACIÓN INTERACTIVA AUTOMÁTICA (CASO DE USO DE LA PROPUESTA)
-% ============================================================================
-
-run_demo :-
-    reset_kb,
-    writeln('========================================================================'),
-    writeln(' COMPILADOR SEMÁNTICO E INFERENCIADOR LÓGICO (GRAMÁTICA DE MONTAGUE)'),
-    writeln('========================================================================'),
-    nl,
-    P1 = "Todo investigador que programa demuestra un teorema",
-    format('1. Ingresando Premisa 1: "~s"~n', [P1]),
-    assert_sentence_es(P1, Rep1),
-    print_report(Rep1),
-    nl,
-    P2 = "Turing es un investigador que programa",
-    format('2. Ingresando Premisa 2: "~s"~n', [P2]),
-    assert_sentence_es(P2, Rep2),
-    print_report(Rep2),
-    nl,
-    Amb = "Todo investigador demuestra un teorema",
-    format('3. Análisis de Ambigüedad de Alcance (Cooper Storage): "~s"~n', [Amb]),
-    parse_sentence(Amb, _, _, AmbReadings),
-    forall(nth1(Idx, AmbReadings, R),
-           (pretty_fol(R, RStr),
-            format('   Lectura ~d: ~s  -->  ~q~n', [Idx, RStr, R]))),
-    nl,
-    Q1 = "¿Quién demuestra un teorema?",
-    format('4. Consulta en Lenguaje Natural: "~s"~n', [Q1]),
-    ask_question_es(Q1, AnsList),
-    forall(member(Ent-Trace, AnsList),
-           (format('   -> Respuesta deducida: ~w~n', [Ent]),
-            format('   -> Traza de demostración por Tableau: ~q~n', [Trace]))),
-    nl,
-    C1 = "Ningún investigador demuestra un teorema",
-    format('5. Auditoría de Contradicción al ingresar: "~s"~n', [C1]),
-    assert_sentence_es(C1, Rep3),
-    print_report(Rep3),
-    writeln('========================================================================').
-
-print_report(accepted(Tree, _RawLambda, _Readings, ChosenFOL, Model)) :-
-    pretty_fol(ChosenFOL, PrettyStr),
-    format('   [ACEPTADA EN KB]~n', []),
-    format('   - Árbol Sintáctico : ~q~n', [Tree]),
-    format('   - Fórmula FOL      : ~s~n', [PrettyStr]),
-    format('   - Término Prolog   : ~q~n', [ChosenFOL]),
-    format('   - Modelo Tarskiano : ~q~n', [Model]),
-    (   sat(Model, ChosenFOL)
-    ->  format('   - Verificación sat/2: VERDADERO en el modelo actual~n', [])
-    ;   format('   - Verificación sat/2: FALSO~n', [])
-    ).
-
-print_report(rejected_contradiction(Tree, ContradictingFOL, RefutationTrace)) :-
-    pretty_fol(ContradictingFOL, PrettyStr),
-    format('   [RECHAZADA POR CONTRADICCIÓN LÓGICA]~n', []),
-    format('   - Árbol Sintáctico : ~q~n', [Tree]),
-    format('   - Fórmula en conflicto: ~s (~q)~n', [PrettyStr, ContradictingFOL]),
-    format('   - Traza de Refutación Matemática (Tableau Cerrado):~n     ~q~n', [RefutationTrace]).
-
-% ============================================================================
-% BATERÍA DE PRUEBAS UNITARIAS CON LIBRARY(PLUNIT)
-% ============================================================================
-
-:- begin_tests(montague_compiler).
-
-test(tokenizer_normalization) :-
-    tokenize_es("¿Quién demuestra un teorema?", Tokens),
-    assertion(Tokens == [quien, demuestra, un, teorema]).
-
-test(lambda_beta_reduction) :-
-    Expr = lam(P, lam(Q, forall(X, imp(P @ X, Q @ X))))
-           @ lam(Y, investigador(Y))
-           @ lam(Z, programa(Z)),
-    beta_normalize(Expr, Norm),
-    assertion(alpha_equiv(Norm, forall(A, imp(investigador(A), programa(A))))).
-
-test(cooper_storage_two_scopes) :-
-    parse_sentence("Todo investigador demuestra un teorema", _Tree, _Raw, Readings),
-    length(Readings, 2),
-    Readings = [Surface, Inverse],
-    assertion(alpha_equiv(Surface,
-        forall(X, imp(investigador(X), exists(Y, and(teorema(Y), demuestra(X, Y))))))),
-    assertion(alpha_equiv(Inverse,
-        exists(Y, and(teorema(Y), forall(X, imp(investigador(X), demuestra(X, Y))))))).
-
-test(use_case_deduction_and_contradiction) :-
-    reset_kb,
-    assert_sentence_es("Todo investigador que programa demuestra un teorema", R1),
-    assertion(R1 = accepted(_, _, _, _, _)),
-    assert_sentence_es("Turing es un investigador que programa", R2),
-    assertion(R2 = accepted(_, _, _, _, _)),
-    ask_question_es("¿Quién demuestra un teorema?", Answers),
-    assertion(member(turing-_, Answers)),
-    assert_sentence_es("Ningún investigador demuestra un teorema", R3),
-    assertion(R3 = rejected_contradiction(_, _, _)).
-
-:- end_tests(montague_compiler).

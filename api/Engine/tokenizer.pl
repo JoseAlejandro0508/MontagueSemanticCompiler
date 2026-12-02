@@ -1,3 +1,5 @@
+:- encoding(utf8).
+
 %% ============================================================================
 %% MÓDULO 1: tokenizer.pl
 %% Normalización léxica en español mediante library(dcg/basics).
@@ -31,6 +33,12 @@ strip_accent('í', 'i') :- !.
 strip_accent('ó', 'o') :- !.
 strip_accent('ú', 'u') :- !.
 strip_accent('ü', 'u') :- !.
+strip_accent('Á', 'a') :- !.
+strip_accent('É', 'e') :- !.
+strip_accent('Í', 'i') :- !.
+strip_accent('Ó', 'o') :- !.
+strip_accent('Ú', 'u') :- !.
+strip_accent('Ü', 'u') :- !.
 strip_accent(C, C).
 
 punctuation_char('¿').

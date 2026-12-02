@@ -25,8 +25,8 @@
 %  - Readings: Lista de fórmulas en Lógica de Primer Orden (lecturas desambiguadas)
 parse_sentence(Text, Tree, RawLambda, Readings) :-
     tokenize_es(Text, Tokens),
-    phrase(s(Tree, CoreSem, [], Store), Tokens),
-    RawLambda = CoreSem,
+    phrase(s(Tree, CoreSem, [], Store), Tokens), !,
+    beta_normalize(CoreSem, RawLambda),
     all_scope_readings(CoreSem, Store, Readings).
 
 %! parse_question(+Text, -SyntaxTree, -QueryFormula) is nondet.
@@ -34,10 +34,9 @@ parse_sentence(Text, Tree, RawLambda, Readings) :-
 %  y devuelve la consulta formal query(X, Condición(X)).
 parse_question(Text, Tree, QueryFormula) :-
     tokenize_es(Text, Tokens),
-    phrase(s_interrogative(Tree, CoreQuery, [], Store), Tokens),
-    CoreQuery = query(X, Body),
-    all_scope_readings(Body, Store, [ScopedBody|_]),
-    QueryFormula = query(X, ScopedBody).
+    phrase(s_interrogative(Tree, query(X, Body), [], Store), Tokens), !,
+    findall(query(X, ScopedBody), discharge_store(Body, Store, ScopedBody), RawQueries),
+    dedup_alpha(RawQueries, [QueryFormula|_]).
 
 % --- Nivel Oracional (S) ---
 % Condicional: "si S1 entonces S2"
@@ -110,8 +109,9 @@ n_bar_mod(AccTree, AccSem, FinalTree, FinalSem, S0, S) -->
 n_bar_mod(AccTree, AccSem, FinalTree, FinalSem, S0, S) -->
     [que],
     vp(VPTree, VPSem, [], RelStore),
-    { all_scope_readings(VPSem @ X, RelStore, [RelBody|_]),
-      beta_normalize(lam(X, and(AccSem @ X, RelBody)), CombinedSem) },
+    { findall(lam(X, RelBody), discharge_store(VPSem @ X, RelStore, RelBody), RawRels),
+      dedup_alpha(RawRels, [RelPred|_]),
+      beta_normalize(lam(Z, and(AccSem @ Z, RelPred @ Z)), CombinedSem) },
     !,
     n_bar_mod(n_rel(AccTree, rel(que, VPTree)), CombinedSem, FinalTree, FinalSem, S0, S).
 

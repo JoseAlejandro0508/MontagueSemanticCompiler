@@ -1,3 +1,4 @@
+:- encoding(utf8).
 %% ============================================================================
 %% COMPILADOR SEMÁNTICO E INFERENCIADOR LÓGICO PARA ESPAÑOL
 %% Basado en Gramática de Montague, Cálculo Lambda Tipado, Cooper Storage
@@ -56,6 +57,12 @@ strip_accent('í', 'i') :- !.
 strip_accent('ó', 'o') :- !.
 strip_accent('ú', 'u') :- !.
 strip_accent('ü', 'u') :- !.
+strip_accent('Á', 'a') :- !.
+strip_accent('É', 'e') :- !.
+strip_accent('Í', 'i') :- !.
+strip_accent('Ó', 'o') :- !.
+strip_accent('Ú', 'u') :- !.
+strip_accent('Ü', 'u') :- !.
 strip_accent(C, C).
 
 punctuation_char('¿').
@@ -82,8 +89,8 @@ token_list([]) -->
 
 %% ============================================================================
 %% MÓDULO 2: MOTOR DE CÁLCULO LAMBDA (lambda_engine.pl)
-%% Implementa beta-reducción de orden superior y alfa-conversión implícita
-%% apoyada en copy_term/2 y unify_with_occurs_check/2.
+%% Implementa beta-reducción de orden superior y sustitución libre de captura
+%% que renombra únicamente variables ligadas sin desconectar variables libres.
 %% ============================================================================
 
 %! beta_normalize(+Expr, -NormalForm) is det.
@@ -97,11 +104,8 @@ beta_normalize(Fun @ Arg, Result) :-
     beta_normalize(Fun, NFun),
     beta_normalize(Arg, NArg),
     (   nonvar(NFun), NFun = lam(X, Body)
-    ->  % Alfa-conversión implícita: renombramos las variables ligadas de la
-        % abstracción antes de unificar para impedir captura de variables libres
-        copy_term(lam(X, Body), lam(XCopy, BodyCopy)),
-        unify_with_occurs_check(XCopy, NArg),
-        beta_normalize(BodyCopy, Result)
+    ->  subst_var(X, NArg, Body, SubstBody),
+        beta_normalize(SubstBody, Result)
     ;   Result = (NFun @ NArg)
     ).
 
@@ -113,6 +117,41 @@ beta_normalize(Compound, NormalCompound) :-
     NormalCompound =.. [Functor | NormalArgs].
 
 beta_normalize(Atom, Atom).
+
+%! subst_var(+Var, +Val, +Term, -Result) is det.
+%  Sustitución libre de captura: reemplaza Var por Val en Term renombrando
+%  únicamente las variables ligadas (lam, forall, exists, query) y preservando
+%  intactas todas las variables libres.
+subst_var(Var, Val, Term, Result) :-
+    subst_env([Var-Val], Term, Result).
+
+alpha_rename_bound(Term, Renamed) :-
+    subst_env([], Term, Renamed).
+
+subst_env(Env, Term, Res) :-
+    var(Term), !,
+    (   lookup_var(Env, Term, Val)
+    ->  alpha_rename_bound(Val, Res)
+    ;   Res = Term
+    ).
+subst_env(Env, Binder, Res) :-
+    compound(Binder),
+    Binder =.. [B, V, Body],
+    memberchk(B, [lam, forall, exists, query]),
+    var(V), !,
+    subst_env([V-VNew | Env], Body, NewBody),
+    Res =.. [B, VNew, NewBody].
+subst_env(Env, Compound, Res) :-
+    compound(Compound), !,
+    Compound =.. [F | Args],
+    maplist(subst_env(Env), Args, NewArgs),
+    Res =.. [F | NewArgs].
+subst_env(_Env, Atom, Atom).
+
+lookup_var([K-V | _], Var, V) :-
+    K == Var, !.
+lookup_var([_ | Rest], Var, V) :-
+    lookup_var(Rest, Var, V).
 
 %! alpha_equiv(+F1, +F2) is semidet.
 %  Comprueba si dos fórmulas son idénticas salvo renombramiento de variables.
@@ -178,9 +217,11 @@ fol_to_str(Term, Str) :-
 %% ============================================================================
 
 %! store_quantifier(+NP_Sem, -PlaceholderSem, +InStore, -OutStore) is det.
-%  Inserta un cuantificador generalizado q(Var, NP_Sem) en el almacén y deja en
-%  su posición sintáctica un representante de tipo elevado lam(P, P @ Var).
-store_quantifier(NP_Sem, lam(P, P @ X), Store, [q(X, NP_Sem) | Store]).
+%  Inserta un cuantificador generalizado q(Var, NP_Sem) al final del almacén
+%  (conservando el orden superficial sujeto -> objeto) y deja en su posición
+%  sintáctica un representante de tipo elevado lam(P, P @ Var).
+store_quantifier(NP_Sem, lam(P, P @ X), Store, OutStore) :-
+    append(Store, [q(X, NP_Sem)], OutStore).
 
 %! discharge_store(+CoreFormula, +Store, -ScopedFOL) is nondet.
 %  Extrae mediante select/3 los cuantificadores del almacén en todas las
@@ -273,20 +314,19 @@ interrogative_pronoun(que,   lam(P, query(X, P @ X))).
 %% y el almacén de cuantificadores de Cooper.
 %% ============================================================================
 
-%! parse_sentence(+Text, -SyntaxTree, -RawLambda, -Readings) is nondet.
+%! parse_sentence(+Text, -SyntaxTree, -RawLambda, -Readings) is semidet.
 parse_sentence(Text, Tree, RawLambda, Readings) :-
     tokenize_es(Text, Tokens),
-    phrase(s(Tree, CoreSem, [], Store), Tokens),
+    phrase(s(Tree, CoreSem, [], Store), Tokens), !,
     beta_normalize(CoreSem, RawLambda),
     all_scope_readings(CoreSem, Store, Readings).
 
-%! parse_question(+Text, -SyntaxTree, -QueryFormula) is nondet.
+%! parse_question(+Text, -SyntaxTree, -QueryFormula) is semidet.
 parse_question(Text, Tree, QueryFormula) :-
     tokenize_es(Text, Tokens),
-    phrase(s_interrogative(Tree, CoreQuery, [], Store), Tokens),
-    CoreQuery = query(X, Body),
-    all_scope_readings(Body, Store, [ScopedBody|_]),
-    QueryFormula = query(X, ScopedBody).
+    phrase(s_interrogative(Tree, query(X, Body), [], Store), Tokens), !,
+    findall(query(X, ScopedBody), discharge_store(Body, Store, ScopedBody), RawQueries),
+    dedup_alpha(RawQueries, [QueryFormula|_]).
 
 % Oración condicional: "si S1 entonces S2"
 s(s_cond(T1, T2), imp(F1, F2), S0, S0) -->
@@ -352,8 +392,9 @@ n_bar_mod(AccTree, AccSem, FinalTree, FinalSem, S0, S) -->
 n_bar_mod(AccTree, AccSem, FinalTree, FinalSem, S0, S) -->
     [que],
     vp(VPTree, VPSem, [], RelStore),
-    { all_scope_readings(VPSem @ X, RelStore, [RelBody|_]),
-      beta_normalize(lam(X, and(AccSem @ X, RelBody)), CombinedSem) },
+    { findall(lam(X, RelBody), discharge_store(VPSem @ X, RelStore, RelBody), RawRels),
+      dedup_alpha(RawRels, [RelPred|_]),
+      beta_normalize(lam(Z, and(AccSem @ Z, RelPred @ Z)), CombinedSem) },
     !,
     n_bar_mod(n_rel(AccTree, rel(que, VPTree)), CombinedSem, FinalTree, FinalSem, S0, S).
 
@@ -475,6 +516,11 @@ close_tableau(Agenda, Literals, _Dom, _UnivUsed, _Depth, close(L)) :-
     member(f(L), Agenda),
     member(t(L), Literals), !.
 
+close_tableau(Agenda, _Literals, _Dom, _UnivUsed, _Depth, close(A)) :-
+    member(t(A), Agenda),
+    member(f(B), Agenda),
+    A =@= B, !.
+
 % Reglas Alfa (Conjunción verdadera, Implicación falsa, Negación...)
 close_tableau(Agenda, Literals, Dom, UnivUsed, Depth, step(RuleName, SubTrace)) :-
     select_alpha(Agenda, _Node, RestAgenda, NewNodes, RuleName), !,
@@ -503,16 +549,22 @@ close_tableau(Agenda, Literals, Dom, UnivUsed, Depth, branch(RuleName, TraceLeft
     close_tableau(AgendaLeft, Literals, Dom, UnivUsed, Depth, TraceLeft),
     close_tableau(AgendaRight, Literals, Dom, UnivUsed, Depth, TraceRight).
 
-% Reglas Gamma (Instanciación universal sobre constantes del dominio activo)
+% Reglas Gamma (Instanciación universal justa en round-robin sobre constantes activas)
 close_tableau(Agenda, Literals, Dom, UnivUsed, Depth, step(gamma(Const, InstNode), SubTrace)) :-
     Depth > 0,
-    member(Node, Agenda),
+    select(Node, Agenda, RestAgenda),
     is_gamma_node(Node),
     member(Const, Dom),
-    \+ member(used(Node, Const), UnivUsed), !,
+    \+ already_used_gamma(Node, Const, UnivUsed), !,
     instantiate_gamma(Node, Const, InstNode),
     Depth1 is Depth - 1,
-    close_tableau([InstNode | Agenda], Literals, Dom, [used(Node, Const) | UnivUsed], Depth1, SubTrace).
+    append(RestAgenda, [Node], RotatedAgenda),
+    close_tableau([InstNode | RotatedAgenda], Literals, Dom, [used(Node, Const) | UnivUsed], Depth1, SubTrace).
+
+already_used_gamma(Node, Const, UnivUsed) :-
+    member(used(U, C), UnivUsed),
+    C == Const,
+    U =@= Node, !.
 
 select_alpha(Agenda, Node, Rest, NewNodes, Rule) :-
     select(Node, Agenda, Rest),
@@ -592,6 +644,7 @@ open_branch(Agenda, Literals, _Dom, _UnivUsed, _Depth, _, _) :-
     (   member(t(L), Literals), member(f(L), Literals)
     ;   member(t(L), Agenda),   member(f(L), Literals)
     ;   member(f(L), Agenda),   member(t(L), Literals)
+    ;   member(t(A), Agenda),   member(f(B), Agenda), A =@= B
     ), !, fail.
 
 open_branch(Agenda, Literals, Dom, UnivUsed, Depth, FinalLits, FinalDom) :-
@@ -620,13 +673,14 @@ open_branch(Agenda, Literals, Dom, UnivUsed, Depth, FinalLits, FinalDom) :-
 
 open_branch(Agenda, Literals, Dom, UnivUsed, Depth, FinalLits, FinalDom) :-
     Depth > 0,
-    member(Node, Agenda),
+    select(Node, Agenda, RestAgenda),
     is_gamma_node(Node),
     member(Const, Dom),
-    \+ member(used(Node, Const), UnivUsed), !,
+    \+ already_used_gamma(Node, Const, UnivUsed), !,
     instantiate_gamma(Node, Const, InstNode),
     Depth1 is Depth - 1,
-    open_branch([InstNode | Agenda], Literals, Dom, [used(Node, Const) | UnivUsed], Depth1, FinalLits, FinalDom).
+    append(RestAgenda, [Node], RotatedAgenda),
+    open_branch([InstNode | RotatedAgenda], Literals, Dom, [used(Node, Const) | UnivUsed], Depth1, FinalLits, FinalDom).
 
 open_branch(_Agenda, Literals, Dom, _UnivUsed, _Depth, Literals, Dom).
 
@@ -726,12 +780,18 @@ repl_montague :-
     writeln('--- Sesión Interactiva Montague (escribe "salir" para terminar) ---'),
     repl_loop.
 
+is_question_input(Line) :-
+    (   sub_string(Line, _, _, _, "?")
+    ;   tokenize_es(Line, [First|_]),
+        interrogative_pronoun(First, _)
+    ), !.
+
 repl_loop :-
     write('montague> '), flush_output,
     read_line_to_string(user_input, Line),
     (   Line == "salir" ; Line == end_of_file
     ->  writeln('Sesión finalizada.')
-    ;   sub_string(Line, _, _, _, "?")
+    ;   is_question_input(Line)
     ->  (   ask_question_es(Line, Answers), Answers \= []
         ->  forall(member(E-T, Answers),
                    format('  Respuesta: ~w (Traza: ~q)~n', [E, T]))

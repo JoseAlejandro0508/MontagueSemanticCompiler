@@ -1,3 +1,5 @@
+:- encoding(utf8).
+
 %% ============================================================================
 %% MÓDULO 2: lambda_engine.pl
 %% Motor de Cálculo Lambda de orden superior:
@@ -15,22 +17,25 @@
 
 :- op(100, yfx, @).
 
+%% ============================================================================
+%% MÓDULO 2: MOTOR DE CÁLCULO LAMBDA (lambda_engine.pl)
+%% Implementa beta-reducción de orden superior y sustitución libre de captura
+%% que renombra únicamente variables ligadas sin desconectar variables libres.
+%% ============================================================================
+
 %! beta_normalize(+Expr, -NormalForm) is det.
-%  Reduce una expresión del Cálculo Lambda con aplicaciones (@) hasta su
-%  forma normal beta, aplicando alfa-conversión vía copy_term/2 para evitar
-%  captura de variables libres en cuantificadores o abstracciones anidadas.
+%  Reduce recursivamente cualquier expresión con aplicaciones funcionales (@)
+%  hasta alcanzar su forma normal beta.
 beta_normalize(Var, Var) :-
     var(Var), !.
 
 beta_normalize(Fun @ Arg, Result) :-
     !,
-    beta_normalize(Fun,NFun),
+    beta_normalize(Fun, NFun),
     beta_normalize(Arg, NArg),
     (   nonvar(NFun), NFun = lam(X, Body)
-    ->  % Alfa-conversión segura: copiamos la abstracción antes de unificar
-        copy_term(lam(X, Body), lam(XCopy, BodyCopy)),
-        unify_with_occurs_check(XCopy, NArg),
-        beta_normalize(BodyCopy, Result)
+    ->  subst_var(X, NArg, Body, SubstBody),
+        beta_normalize(SubstBody, Result)
     ;   Result = (NFun @ NArg)
     ).
 
@@ -43,8 +48,43 @@ beta_normalize(Compound, NormalCompound) :-
 
 beta_normalize(Atom, Atom).
 
+%! subst_var(+Var, +Val, +Term, -Result) is det.
+%  Sustitución libre de captura: reemplaza Var por Val en Term renombrando
+%  únicamente las variables ligadas (lam, forall, exists, query) y preservando
+%  intactas todas las variables libres.
+subst_var(Var, Val, Term, Result) :-
+    subst_env([Var-Val], Term, Result).
+
+alpha_rename_bound(Term, Renamed) :-
+    subst_env([], Term, Renamed).
+
+subst_env(Env, Term, Res) :-
+    var(Term), !,
+    (   lookup_var(Env, Term, Val)
+    ->  alpha_rename_bound(Val, Res)
+    ;   Res = Term
+    ).
+subst_env(Env, Binder, Res) :-
+    compound(Binder),
+    Binder =.. [B, V, Body],
+    memberchk(B, [lam, forall, exists, query]),
+    var(V), !,
+    subst_env([V-VNew | Env], Body, NewBody),
+    Res =.. [B, VNew, NewBody].
+subst_env(Env, Compound, Res) :-
+    compound(Compound), !,
+    Compound =.. [F | Args],
+    maplist(subst_env(Env), Args, NewArgs),
+    Res =.. [F | NewArgs].
+subst_env(_Env, Atom, Atom).
+
+lookup_var([K-V | _], Var, V) :-
+    K == Var, !.
+lookup_var([_ | Rest], Var, V) :-
+    lookup_var(Rest, Var, V).
+
 %! alpha_equiv(+F1, +F2) is semidet.
-%  Verifica si dos fórmulas de Lógica de Primer Orden son alfa-equivalentes.
+%  Comprueba si dos fórmulas son idénticas salvo renombramiento de variables.
 alpha_equiv(F1, F2) :-
     copy_term(F1, F1Copy),
     copy_term(F2, F2Copy),
@@ -52,9 +92,9 @@ alpha_equiv(F1, F2) :-
     numbervars(F2Copy, 0, N),
     F1Copy == F2Copy.
 
-%! pretty_fol(+Formula, -PrettyString) is det.
-%  Convierte una fórmula FOL con variables de Prolog en una representación
-%  legible con variables ligadas nombradas (x, y, z, w...).
+%! pretty_fol(+Formula, -PrettyStr) is det.
+%  Formatea una fórmula de Lógica de Primer Orden en notación ASCII
+%  para evitar problemas de codificación en clientes HTTP.
 pretty_fol(Formula, PrettyStr) :-
     copy_term(Formula, Copy),
     bind_named_vars(Copy, ['x', 'y', 'z', 'u', 'v', 'w'], _),
